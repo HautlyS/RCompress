@@ -1,23 +1,59 @@
-logs
-*.log
+# Rust
+/src-tauri/target
+Cargo.lock
+*.rs.bk
+target/*
+
+# Node / pnpm
+node_modules
+dist
+.env.local
+.env.*.local
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-lerna-debug.log*
+pnpm-lock.yaml
+.pnpm-store/
 
-node_modules
-dist
-dist-ssr
-*.local
-
-.vscode/*
-!.vscode/extensions.json
+# IDE
+.vscode
 .idea
+*.swp
+*.swo
+*~
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-.env
+*.iml
+
+# Tauri
+/src-tauri/target
+# Keep .cargo/config.toml for build configuration
+# /src-tauri/.cargo is no longer ignored (contains config.toml)
+
+# Build outputs
+/src-tauri/src/tauri.conf.json
+/src-tauri/target/release/bundle
+
+# Test files
+test_images
+test_results
+*.bench.json
+
+# Compressed output
+*-compressed.*
+
+# Coverage
+coverage
+.nyc_output
+
+# Misc
+.vite
+
+# System
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db

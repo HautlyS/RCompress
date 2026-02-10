@@ -1,0 +1,24 @@
+[package]
+name = "rcompress-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+rcompress-core = { path = "../rcompress-core" }
+
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+clap = { version = "4.5", features = ["derive", "env"] }
+indicatif = { version = "0.17", features = ["rayon"] }
+colored = "2.1"
+
+[[bin]]
+name = "rcompress"
+path = "src/main.rs"

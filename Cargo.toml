@@ -1,0 +1,53 @@
+[workspace]
+members = [
+    "crates/rcompress-core",
+    "crates/rcompress-cli",
+    "crates/rcompress-tui",
+    "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+authors = ["HautlyS"]
+license = "MIT"
+
+[workspace.dependencies]
+# Shared dependencies
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+# Image processing
+image = "0.25"
+oxipng = "9"
+webp = "0.2"
+mozjpeg = "0.10"
+ravif = "0.11"
+rgb = "0.8"
+
+# File handling
+walkdir = "2"
+dirs = "5.0"
+fs2 = "0.4"
+
+# Utilities
+rayon = "1.8"
+num_cpus = "1.16"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+incremental = true
+
+[profile.dev]
+opt-level = 1
+incremental = true

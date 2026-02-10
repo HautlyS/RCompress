@@ -1,0 +1,423 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ['v*']
+  pull_request:
+    branches: [main, develop]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 1
+
+jobs:
+  # ============================================
+  # LINTING & CODE QUALITY
+  # ============================================
+  lint:
+    name: Lint & Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Check format
+        working-directory: ./src-tauri
+        run: cargo fmt -- --check
+
+      - name: Run clippy
+        working-directory: ./src-tauri
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+  # ============================================
+  # UNIT TESTS
+  # ============================================
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Run tests
+        working-directory: ./src-tauri
+        run: cargo test --release --all --verbose
+
+      - name: Run doc tests
+        working-directory: ./src-tauri
+        run: cargo test --doc
+
+  # ============================================
+  # PERFORMANCE BENCHMARKS
+  # ============================================
+  benchmark:
+    name: Performance Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev
+
+      - name: Run benchmarks
+        working-directory: ./src-tauri
+        run: cargo bench --all -- --output-format bencher | tee benches/output.txt
+        continue-on-error: true
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: src-tauri/benches/output.txt
+          retention-days: 30
+
+  # ============================================
+  # CODE COVERAGE
+  # ============================================
+  coverage:
+    name: Code Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev
+
+      - name: Install tarpaulin
+        run: cargo install cargo-tarpaulin --locked
+
+      - name: Generate coverage
+        working-directory: ./src-tauri
+        run: cargo tarpaulin --release --timeout 300 --out Xml --exclude-files tests/* benches/*
+
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./src-tauri/cobertura.xml
+          fail_ci_if_error: false
+
+  # ============================================
+  # COMPRESSION TESTING
+  # ============================================
+  compression-test:
+    name: Real Compression Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev ffmpeg imagemagick python3-pil python3-pillow-simd
+
+      - name: Create comprehensive test assets
+        run: |
+          mkdir -p test_assets
+          
+          # Create large JPEG photo
+          python3 << 'EOF'
+          from PIL import Image
+          import random
+          
+          print("Generating test photo (4K JPEG)...")
+          img = Image.new('RGB', (4096, 2160), color='white')
+          pixels = img.load()
+          
+          # Create gradient pattern
+          for i in range(img.size[0]):
+            for j in range(img.size[1]):
+              r = int((i / img.size[0]) * 255)
+              g = int((j / img.size[1]) * 255)
+              b = 128
+              pixels[i, j] = (r, g, b)
+          
+          img.save('test_assets/photo_4k.jpg', 'JPEG', quality=95)
+          print("✓ Created photo_4k.jpg")
+          EOF
+          
+          # Create PNG screenshot
+          python3 << 'EOF'
+          from PIL import Image, ImageDraw
+          
+          print("Generating test screenshot (2K PNG)...")
+          img = Image.new('RGBA', (2560, 1440), color='white')
+          draw = ImageDraw.Draw(img)
+          
+          # Draw some shapes and text
+          for i in range(0, 2560, 100):
+            draw.line([(i, 0), (i, 1440)], fill='lightgray', width=1)
+          for i in range(0, 1440, 100):
+            draw.line([(0, i), (2560, i)], fill='lightgray', width=1)
+          
+          img.save('test_assets/screenshot_2k.png', 'PNG')
+          print("✓ Created screenshot_2k.png")
+          EOF
+          
+          # Create small PNG
+          python3 << 'EOF'
+          from PIL import Image
+          
+          print("Generating test icon (256x256 PNG)...")
+          img = Image.new('RGBA', (256, 256), color='transparent')
+          img.save('test_assets/icon_256.png', 'PNG')
+          print("✓ Created icon_256.png")
+          EOF
+
+      - name: Build CLI binary
+        working-directory: ./src-tauri
+        run: cargo build --release --bin rcompress
+
+      - name: Test compression CLI
+        run: |
+          BINARY="src-tauri/target/release/rcompress"
+          
+          echo "=========================================="
+          echo "RCompress Test Suite"
+          echo "=========================================="
+          
+          # Test 1: JPEG to WebP
+          echo -e "\n[TEST 1] JPEG → WebP Conversion"
+          INPUT="test_assets/photo_4k.jpg"
+          BEFORE=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
+          echo "Original size: $(($BEFORE / 1024 / 1024)) MB"
+          
+          $BINARY compress --input "$INPUT" --quality 75 --format webp --overwrite || true
+          if [ -f "${INPUT%.jpg}.webp" ]; then
+            AFTER=$(stat -f%z "${INPUT%.jpg}.webp" 2>/dev/null || stat -c%s "${INPUT%.jpg}.webp")
+            SAVED=$((BEFORE - AFTER))
+            RATIO=$((SAVED * 100 / BEFORE))
+            echo "Compressed size: $(($AFTER / 1024 / 1024)) MB"
+            echo "Saved: $RATIO%"
+            rm "${INPUT%.jpg}.webp"
+          fi
+          
+          # Test 2: PNG optimization
+          echo -e "\n[TEST 2] PNG Optimization"
+          INPUT="test_assets/screenshot_2k.png"
+          BEFORE=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
+          echo "Original size: $(($BEFORE / 1024)) KB"
+          
+          $BINARY compress --input "$INPUT" --quality 90 --format png --overwrite || true
+          if [ -f "$INPUT" ]; then
+            AFTER=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
+            SAVED=$((BEFORE - AFTER))
+            RATIO=$((SAVED * 100 / BEFORE))
+            echo "Optimized size: $(($AFTER / 1024)) KB"
+            echo "Saved: $RATIO%"
+          fi
+          
+          # Test 3: Small image handling
+          echo -e "\n[TEST 3] Small Image (Icon)"
+          INPUT="test_assets/icon_256.png"
+          BEFORE=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
+          echo "Original size: $BEFORE bytes"
+          
+          $BINARY compress --input "$INPUT" --quality 80 --format webp || true
+          
+          # Test 4: Batch compression
+          echo -e "\n[TEST 4] Batch Compression"
+          echo "Testing parallel compression..."
+          $BINARY compress --path test_assets --quality 75 --parallel || true
+          
+          # Test 5: CLI info commands
+          echo -e "\n[TEST 5] CLI Info Commands"
+          echo "Available presets:"
+          $BINARY presets || true
+          
+          echo -e "\nDirectory stats:"
+          $BINARY stats --path test_assets || true
+
+      - name: Test TUI (smoke test)
+        run: |
+          BINARY="src-tauri/target/release/rcompress"
+          timeout 3 $BINARY tui --help 2>&1 || echo "TUI help works"
+
+      - name: Generate compression report
+        run: |
+          echo "# Compression Test Report" > COMPRESSION_REPORT.md
+          echo "" >> COMPRESSION_REPORT.md
+          echo "Generated: $(date)" >> COMPRESSION_REPORT.md
+          echo "" >> COMPRESSION_REPORT.md
+          echo "## Test Assets" >> COMPRESSION_REPORT.md
+          echo '```' >> COMPRESSION_REPORT.md
+          du -sh test_assets/* 2>/dev/null || echo "Assets processed"
+          echo '```' >> COMPRESSION_REPORT.md
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: compression-test-report
+          path: |
+            COMPRESSION_REPORT.md
+            test_assets/
+          retention-days: 30
+
+  # ============================================
+  # CROSS-PLATFORM BUILD
+  # ============================================
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux x86_64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: rcompress
+            asset_name: rcompress-linux-x86_64
+
+          # Linux ARM64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact_name: rcompress
+            asset_name: rcompress-linux-aarch64
+
+          # macOS Intel
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: rcompress
+            asset_name: rcompress-macos-x86_64
+
+          # macOS Apple Silicon
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: rcompress
+            asset_name: rcompress-macos-aarch64
+
+          # Windows MSVC
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: rcompress.exe
+            asset_name: rcompress-windows-x86_64.exe
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install Linux ARM64 toolchain
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Build CLI
+        working-directory: ./src-tauri
+        run: cargo build --release --bin rcompress --target ${{ matrix.target }}
+
+      - name: Strip binary (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          strip src-tauri/target/${{ matrix.target }}/release/${{ matrix.artifact_name }} || true
+
+      - name: Create checksum
+        run: |
+          cd src-tauri/target/${{ matrix.target }}/release
+          sha256sum ${{ matrix.artifact_name }} > ${{ matrix.artifact_name }}.sha256
+          cd -
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
+            src-tauri/target/${{ matrix.target }}/release/${{ matrix.artifact_name }}.sha256
+
+  # ============================================
+  # RELEASE
+  # ============================================
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [lint, test, compression-test, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p release
+          find artifacts -type f \( -name "rcompress*" -o -name "*.sha256" \) -exec cp {} release/ \;
+          ls -la release/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: release/**/*
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

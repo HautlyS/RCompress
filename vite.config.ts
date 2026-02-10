@@ -1,17 +1,27 @@
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import path from 'path'
 
+// https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
-  optimizeDeps: {
-    exclude: ['lucide-react', '@tauri-apps/api'],
-  },
-  build: {
-    target: 'es2021',
-    minify: 'terser',
-    sourcemap: false,
-    rollupOptions: {
-      external: ['@tauri-apps/api', '@tauri-apps/api/tauri'],
+  plugins: [vue()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
     },
   },
-});
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
+    strictPort: true,
+  },
+  // https://tauri.app/docs/api/config#buildconfig
+  build: {
+    target: process.env.TAURI_ENV_PLATFORM == 'windows' ? 'chrome105' : 'safari13',
+    minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,
+    sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    rollupOptions: {
+      external: [/@tauri-apps\/api/],
+    },
+  },
+})

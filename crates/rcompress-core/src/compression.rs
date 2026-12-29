@@ -189,42 +189,100 @@ impl CompressionEngine {
                 match self.compress_image_optimized(&file.path, format, settings, &mut operations) {
                     Ok((output_path, compressed_size)) => {
                         if compressed_size < original_size {
-                            if settings.overwrite_original {
-                                if let Err(e) = std::fs::rename(&output_path, &file.path) {
-                                    operations.push(format!("Failed to replace original: {}", e));
-                                    CompressionResult::error(
-                                        file,
-                                        original_size,
-                                        &format!("Failed to replace original: {e}"),
-                                        start.elapsed().as_millis(),
-                                    )
-                                } else {
-                                    operations.push("Replaced original file".to_string());
-                                    #[allow(clippy::cast_precision_loss)]
-                                    let compression_ratio = ((original_size - compressed_size)
-                                        as f64
-                                        / original_size as f64)
-                                        * 100.0;
+                            #[allow(clippy::cast_precision_loss)]
+                            let compression_ratio = if original_size == 0 {
+                                0.0
+                            } else {
+                                (original_size.saturating_sub(compressed_size) as f64
+                                    / original_size as f64)
+                                    * 100.0
+                            };
 
-                                    CompressionResult {
-                                        file_path: file.path.clone(),
-                                        filename: file.filename.clone(),
-                                        original_size,
-                                        compressed_size,
-                                        compression_ratio,
-                                        success: true,
-                                        error_message: None,
-                                        processing_time_ms: start.elapsed().as_millis(),
-                                        output_format: Some(settings.target_format.to_string()),
+                            if settings.overwrite_original {
+                                // The encoded bytes may be a different format
+                                // than the original (e.g. WebP for a .jpg), so
+                                // the replacement must carry the output's
+                                // extension, never the original's.
+                                let output_ext = Path::new(&output_path)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(str::to_string);
+                                let mut dest = match &output_ext {
+                                    Some(ext) => {
+                                        Path::new(&file.path).with_extension(ext)
+                                    }
+                                    None => Path::new(&file.path).to_path_buf(),
+                                };
+                                if dest.as_path() != Path::new(&file.path) && dest.exists() {
+                                    // Never clobber an unrelated existing file
+                                    // (e.g. photo.webp next to photo.jpg).
+                                    let stem = Path::new(&file.path)
+                                        .file_stem()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_string();
+                                    let parent = Path::new(&file.path)
+                                        .parent()
+                                        .unwrap_or_else(|| Path::new("."))
+                                        .to_path_buf();
+                                    let ext = output_ext.as_deref().unwrap_or_default();
+                                    let mut attempt = 0_u32;
+                                    loop {
+                                        let candidate = if attempt == 0 {
+                                            parent.join(format!("{stem}-compressed.{ext}"))
+                                        } else {
+                                            parent
+                                                .join(format!("{stem}-compressed-{attempt}.{ext}"))
+                                        };
+                                        if candidate.as_path() != Path::new(&output_path)
+                                            && !candidate.exists()
+                                        {
+                                            dest = candidate;
+                                            break;
+                                        }
+                                        attempt += 1;
                                     }
                                 }
-                            } else {
-                                operations.push(format!("Saved to: {}", output_path));
-                                #[allow(clippy::cast_precision_loss)]
-                                let compression_ratio = ((original_size - compressed_size) as f64
-                                    / original_size as f64)
-                                    * 100.0;
 
+                                match std::fs::rename(&output_path, &dest) {
+                                    Ok(()) if dest.exists() => {
+                                        if dest.as_path() != Path::new(&file.path) {
+                                            let _ = std::fs::remove_file(&file.path);
+                                        }
+                                        operations.push("Replaced original file".to_string());
+                                        CompressionResult {
+                                            file_path: dest.to_string_lossy().to_string(),
+                                            filename: file.filename.clone(),
+                                            original_size,
+                                            compressed_size,
+                                            compression_ratio,
+                                            success: true,
+                                            error_message: None,
+                                            processing_time_ms: start.elapsed().as_millis(),
+                                            output_format: Some(
+                                                settings.target_format.to_string(),
+                                            ),
+                                        }
+                                    }
+                                    Ok(()) => CompressionResult::error(
+                                        file,
+                                        original_size,
+                                        "Compressed output missing after replacing original",
+                                        start.elapsed().as_millis(),
+                                    ),
+                                    Err(e) => {
+                                        operations
+                                            .push(format!("Failed to replace original: {}", e));
+                                        CompressionResult::error(
+                                            file,
+                                            original_size,
+                                            &format!("Failed to replace original: {e}"),
+                                            start.elapsed().as_millis(),
+                                        )
+                                    }
+                                }
+                            } else if Path::new(&output_path).exists() {
+                                operations.push(format!("Saved to: {}", output_path));
                                 CompressionResult {
                                     file_path: output_path,
                                     filename: file.filename.clone(),
@@ -236,9 +294,18 @@ impl CompressionEngine {
                                     processing_time_ms: start.elapsed().as_millis(),
                                     output_format: Some(settings.target_format.to_string()),
                                 }
+                            } else {
+                                CompressionResult::error(
+                                    file,
+                                    original_size,
+                                    "Compressed output missing",
+                                    start.elapsed().as_millis(),
+                                )
                             }
                         } else {
-                            let _ = std::fs::remove_file(&output_path);
+                            if output_path != file.path {
+                                let _ = std::fs::remove_file(&output_path);
+                            }
                             operations.push("Compressed larger than original".to_string());
                             CompressionResult::error(
                                 file,
@@ -377,20 +444,23 @@ impl CompressionEngine {
                             target_format, compressed_size
                         ));
 
+                        let best_path = best_result.as_ref().map(|(p, _)| p.clone());
                         if compressed_size < original_size {
                             if let Some((old_path, prev_size)) = &best_result {
                                 if compressed_size < *prev_size {
-                                    let _ = std::fs::remove_file(old_path);
+                                    if old_path != &output_path {
+                                        let _ = std::fs::remove_file(old_path);
+                                    }
                                     best_result = Some((output_path, compressed_size));
                                     operations.push(format!("New best: {:?}", target_format));
-                                } else {
+                                } else if best_path.as_deref() != Some(output_path.as_str()) {
                                     let _ = std::fs::remove_file(&output_path);
                                 }
                             } else {
                                 best_result = Some((output_path, compressed_size));
                                 operations.push(format!("First success: {:?}", target_format));
                             }
-                        } else {
+                        } else if best_path.as_deref() != Some(output_path.as_str()) {
                             let _ = std::fs::remove_file(&output_path);
                         }
                     }
@@ -401,7 +471,17 @@ impl CompressionEngine {
             }
         }
 
-        best_result.ok_or_else(|| anyhow::anyhow!("No compression method produced smaller output"))
+        match best_result {
+            Some((output_path, compressed_size)) if Path::new(&output_path).exists() => {
+                Ok((output_path, compressed_size))
+            }
+            Some(_) => Err(anyhow::anyhow!(
+                "Compressed output missing after encoding"
+            )),
+            None => Err(anyhow::anyhow!(
+                "No compression method produced smaller output"
+            )),
+        }
     }
 
     fn adjust_quality_adaptive(
@@ -484,7 +564,7 @@ impl CompressionEngine {
         preferred: &TargetFormat,
         quality: u8,
     ) -> Vec<TargetFormat> {
-        match (content_type, preferred) {
+        let mut chain = match (content_type, preferred) {
             // For photographs, AVIF and WebP provide best compression
             (ImageContentType::Photograph, TargetFormat::Original) if quality < 70 => {
                 vec![TargetFormat::AVIF, TargetFormat::WebP, TargetFormat::JPEG]
@@ -524,7 +604,19 @@ impl CompressionEngine {
             (ImageContentType::Animation, _) => {
                 vec![TargetFormat::WebP, TargetFormat::PNG]
             }
-        }
+        };
+        // The preferred format also appears in the fallback lists; trying it
+        // twice would re-encode over (and then delete) the best result.
+        let mut seen: Vec<TargetFormat> = Vec::new();
+        chain.retain(|format| {
+            if seen.contains(format) {
+                false
+            } else {
+                seen.push(format.clone());
+                true
+            }
+        });
+        chain
     }
 
     #[allow(dead_code)]
@@ -553,27 +645,36 @@ impl CompressionEngine {
         quality: u8,
         output_folder: &Option<String>,
     ) -> Result<String> {
-        let output_path = self.generate_output_path(original_path, format, output_folder);
-
-        // Create output directory if needed
-        if let Some(parent) = Path::new(&output_path).parent() {
-            std::fs::create_dir_all(parent)?;
+        if matches!(format, TargetFormat::Original) {
+            return self.encode_to_format(
+                img,
+                original_path,
+                &TargetFormat::PNG,
+                quality,
+                output_folder,
+            );
         }
+
+        // Create output directory first so generate_output_path can
+        // atomically reserve a unique name inside it.
+        let parent_dir = match output_folder {
+            Some(folder) => Path::new(folder).to_path_buf(),
+            None => Path::new(original_path)
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+        };
+        std::fs::create_dir_all(&parent_dir)?;
+
+        let output_path = self.generate_output_path(original_path, format, output_folder);
 
         let encode_result = match format {
             TargetFormat::PNG => self.encode_png(img, &output_path),
             TargetFormat::JPEG => self.encode_jpeg(img, &output_path, quality),
             TargetFormat::WebP => self.encode_webp(img, &output_path, quality),
             TargetFormat::AVIF => self.encode_avif(img, &output_path, quality),
-            TargetFormat::Original => {
-                return self.encode_to_format(
-                    img,
-                    original_path,
-                    &TargetFormat::PNG,
-                    quality,
-                    output_folder,
-                )
-            }
+            // Handled by the early return above.
+            TargetFormat::Original => unreachable!("Original recurses as PNG"),
         };
 
         // Clean up on error
@@ -688,16 +789,58 @@ impl CompressionEngine {
             TargetFormat::Original => path.extension().and_then(|s| s.to_str()).unwrap_or("png"),
         };
 
-        parent
-            .join(format!("{stem}-compressed.{ext}"))
-            .to_string_lossy()
-            .to_string()
+        // Reserve the name atomically with create_new so an existing user
+        // file (or a parallel job's output) is never truncated/deleted.
+        let mut attempt = 0_u32;
+        loop {
+            let candidate = if attempt == 0 {
+                parent.join(format!("{stem}-compressed.{ext}"))
+            } else {
+                parent.join(format!("{stem}-compressed-{attempt}.{ext}"))
+            };
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    drop(file);
+                    return candidate.to_string_lossy().to_string();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    attempt += 1;
+                }
+                // Parent may not exist yet (e.g. unit tests); the caller
+                // creates it before encoding in the real flow.
+                Err(_) => return candidate.to_string_lossy().to_string(),
+            }
+        }
     }
 
     fn create_backup(&self, path: &str) -> Result<()> {
-        let backup_path = format!("{}.backup", path);
-        std::fs::copy(path, &backup_path)?;
-        Ok(())
+        let mut source = File::open(path)?;
+        let mut attempt = 0_u32;
+        loop {
+            let backup_path = if attempt == 0 {
+                format!("{path}.backup")
+            } else {
+                format!("{path}.backup.{attempt}")
+            };
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup_path)
+            {
+                Ok(mut backup_file) => {
+                    std::io::copy(&mut source, &mut backup_file)?;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     fn write_buffered(&self, path: &str, data: &[u8]) -> Result<()> {

@@ -109,8 +109,14 @@ fn main() -> anyhow::Result<()> {
             show_presets();
             Ok(())
         }
-        Some(Commands::Stats { path }) => show_stats(path),
-        Some(Commands::Compress { path }) => compress_directory(path, &cli),
+        Some(Commands::Stats { path }) => show_stats(path, cli.recursive),
+        Some(Commands::Compress { path }) => {
+            if Path::new(path).is_dir() {
+                compress_directory(path, &cli)
+            } else {
+                compress_file(path, &cli)
+            }
+        }
         None => {
             if let Some(ref input) = cli.input {
                 if Path::new(input).is_dir() {
@@ -264,7 +270,7 @@ fn interactive_stats() -> anyhow::Result<()> {
     let path = path.trim();
 
     if !path.is_empty() {
-        show_stats(path)?;
+        show_stats(path, false)?;
     }
 
     Ok(())
@@ -276,11 +282,7 @@ fn compress_file(file_path: &str, cli: &Cli) -> anyhow::Result<()> {
 
     println!("\n{}", "=== RCompress ===".cyan().bold());
 
-    let files = handler.scan_directory(file_path)?;
-    let media_file = files
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("No file found"))?;
+    let media_file = handler.scan_file(file_path)?;
 
     println!("📁 File: {}", media_file.filename.yellow());
     println!("📊 Size: {}", format_size(media_file.size_bytes).bold());
@@ -428,9 +430,13 @@ fn show_presets() {
     println!();
 }
 
-fn show_stats(dir_path: &str) -> anyhow::Result<()> {
+fn show_stats(dir_path: &str, recursive: bool) -> anyhow::Result<()> {
     let handler = FileHandler::new();
-    let files = handler.scan_directory(dir_path)?;
+    let files = if recursive {
+        handler.scan_directory_recursive(dir_path, 10)?
+    } else {
+        handler.scan_directory(dir_path)?
+    };
 
     if files.is_empty() {
         println!("{}", "No files found!".yellow());

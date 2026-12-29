@@ -306,7 +306,9 @@ impl CompressionStats {
         if self.total_original_size == 0 {
             0.0
         } else {
-            ((self.total_original_size - self.total_compressed_size) as f64
+            (self
+                .total_original_size
+                .saturating_sub(self.total_compressed_size) as f64
                 / self.total_original_size as f64)
                 * 100.0
         }

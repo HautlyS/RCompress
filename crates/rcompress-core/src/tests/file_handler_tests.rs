@@ -51,8 +51,8 @@ fn test_scan_directory_with_files() {
         .scan_directory(temp_dir.path().to_str().unwrap())
         .unwrap();
 
-    // Should find 4 image files
-    assert_eq!(result.len(), 4);
+    // Non-recursive scan: only the 2 root-level image files
+    assert_eq!(result.len(), 2);
 
     // Should be sorted by size (descending)
     for i in 0..result.len() - 1 {

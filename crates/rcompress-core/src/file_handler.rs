@@ -53,11 +53,34 @@ impl FileHandler {
                 return Err(anyhow!("Output path is not a directory: {}", path));
             }
 
-            // Test write permissions by creating a temp file
-            let test_file = path_obj.join(".write_test");
-            std::fs::write(&test_file, b"test")
-                .map_err(|e| anyhow!("Output directory not writable: {}", e))?;
-            let _ = std::fs::remove_file(test_file);
+            // Test write permissions with a uniquely named probe file.
+            // create_new guarantees we never truncate a user's own file
+            // (e.g. an existing ".write_test"), and we only remove the
+            // probe we created ourselves.
+            let mut attempt = 0_u32;
+            loop {
+                let probe = path_obj.join(format!(
+                    ".rcompress-write-test-{}-{attempt}",
+                    std::process::id()
+                ));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&probe)
+                {
+                    Ok(file) => {
+                        drop(file);
+                        let _ = std::fs::remove_file(&probe);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        attempt += 1;
+                    }
+                    Err(e) => {
+                        return Err(anyhow!("Output directory not writable: {}", e));
+                    }
+                }
+            }
         } else {
             // Try to create the directory
             std::fs::create_dir_all(path_obj)
@@ -67,13 +90,35 @@ impl FileHandler {
         Ok(())
     }
 
+    /// Scan a single file (the counterpart to `scan_directory`).
+    ///
+    /// # Errors
+    /// Returns error if the path is empty, missing, not a file, or an
+    /// unsupported media type.
+    pub fn scan_file(&self, path: &str) -> Result<MediaFile> {
+        if path.is_empty() {
+            return Err(anyhow!("Path cannot be empty"));
+        }
+        let path_obj = Path::new(path);
+        if !path_obj.exists() {
+            return Err(anyhow!("Path does not exist: {}", path));
+        }
+        if !path_obj.is_file() {
+            return Err(anyhow!("Path is not a file: {}", path));
+        }
+        Self::create_media_file(path)
+    }
+
     pub fn scan_directory(&self, path: &str) -> Result<Vec<MediaFile>> {
         Self::validate_path(path)?;
 
         let mut files = Vec::new();
         let supported_extensions = Self::get_supported_extensions();
 
+        // Non-recursive: only files directly in `path`. Use
+        // `scan_directory_recursive` to descend into subdirectories.
         for entry in WalkDir::new(path)
+            .max_depth(1)
             .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())

@@ -215,13 +215,12 @@ jobs:
           EOF
 
       - name: Build CLI binary
-        working-directory: ./src-tauri
-        run: cargo build --release --bin rcompress
+        run: cargo build --release -p rcompress-cli --bin rcompress
 
       - name: Test compression CLI
         run: |
-          BINARY="src-tauri/target/release/rcompress"
-          
+          BINARY="target/release/rcompress"
+
           echo "=========================================="
           echo "RCompress Test Suite"
           echo "=========================================="
@@ -232,15 +231,15 @@ jobs:
           BEFORE=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
           echo "Original size: $(($BEFORE / 1024 / 1024)) MB"
           
-          $BINARY compress --input "$INPUT" --quality 75 --format webp --overwrite || true
-          if [ -f "${INPUT%.jpg}.webp" ]; then
-            AFTER=$(stat -f%z "${INPUT%.jpg}.webp" 2>/dev/null || stat -c%s "${INPUT%.jpg}.webp")
-            SAVED=$((BEFORE - AFTER))
-            RATIO=$((SAVED * 100 / BEFORE))
-            echo "Compressed size: $(($AFTER / 1024 / 1024)) MB"
-            echo "Saved: $RATIO%"
-            rm "${INPUT%.jpg}.webp"
-          fi
+          $BINARY -i "$INPUT" -q 75 -f webp --overwrite
+          OUTPUT=$(ls test_assets/photo_4k.* | head -n 1)
+          test -n "$OUTPUT"
+          test -s "$OUTPUT"
+          AFTER=$(stat -c%s "$OUTPUT")
+          test "$AFTER" -lt "$BEFORE"
+          SAVED=$((BEFORE - AFTER))
+          RATIO=$((SAVED * 100 / BEFORE))
+          echo "Compressed: $OUTPUT ($(($AFTER / 1024 / 1024)) MB, saved $RATIO%)"
           
           # Test 2: PNG optimization
           echo -e "\n[TEST 2] PNG Optimization"
@@ -248,14 +247,15 @@ jobs:
           BEFORE=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
           echo "Original size: $(($BEFORE / 1024)) KB"
           
-          $BINARY compress --input "$INPUT" --quality 90 --format png --overwrite || true
-          if [ -f "$INPUT" ]; then
-            AFTER=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
-            SAVED=$((BEFORE - AFTER))
-            RATIO=$((SAVED * 100 / BEFORE))
-            echo "Optimized size: $(($AFTER / 1024)) KB"
-            echo "Saved: $RATIO%"
-          fi
+          $BINARY -i "$INPUT" -q 90 -f png --overwrite
+          OUTPUT=$(ls test_assets/screenshot_2k.* | head -n 1)
+          test -n "$OUTPUT"
+          test -s "$OUTPUT"
+          AFTER=$(stat -c%s "$OUTPUT")
+          test "$AFTER" -lt "$BEFORE"
+          SAVED=$((BEFORE - AFTER))
+          RATIO=$((SAVED * 100 / BEFORE))
+          echo "Optimized: $OUTPUT ($(($AFTER / 1024)) KB, saved $RATIO%)"
           
           # Test 3: Small image handling
           echo -e "\n[TEST 3] Small Image (Icon)"
@@ -263,25 +263,26 @@ jobs:
           BEFORE=$(stat -f%z "$INPUT" 2>/dev/null || stat -c%s "$INPUT")
           echo "Original size: $BEFORE bytes"
           
-          $BINARY compress --input "$INPUT" --quality 80 --format webp || true
+          $BINARY -i "$INPUT" -q 80 -f webp
+          test -f "$INPUT"
           
           # Test 4: Batch compression
           echo -e "\n[TEST 4] Batch Compression"
           echo "Testing parallel compression..."
-          $BINARY compress --path test_assets --quality 75 --parallel || true
+          $BINARY -i test_assets -q 75 --parallel --recursive
           
           # Test 5: CLI info commands
           echo -e "\n[TEST 5] CLI Info Commands"
           echo "Available presets:"
-          $BINARY presets || true
+          $BINARY presets
           
           echo -e "\nDirectory stats:"
-          $BINARY stats --path test_assets || true
+          $BINARY stats test_assets
 
-      - name: Test TUI (smoke test)
+      - name: Test CLI help (smoke test)
         run: |
-          BINARY="src-tauri/target/release/rcompress"
-          timeout 3 $BINARY tui --help 2>&1 || echo "TUI help works"
+          BINARY="target/release/rcompress"
+          $BINARY --help
 
       - name: Generate compression report
         run: |
@@ -368,17 +369,16 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Build CLI
-        working-directory: ./src-tauri
-        run: cargo build --release --bin rcompress --target ${{ matrix.target }}
+        run: cargo build --release -p rcompress-cli --bin rcompress --target ${{ matrix.target }}
 
       - name: Strip binary (Unix)
         if: runner.os != 'Windows'
         run: |
-          strip src-tauri/target/${{ matrix.target }}/release/${{ matrix.artifact_name }} || true
+          strip target/${{ matrix.target }}/release/${{ matrix.artifact_name }} || true
 
       - name: Create checksum
         run: |
-          cd src-tauri/target/${{ matrix.target }}/release
+          cd target/${{ matrix.target }}/release
           sha256sum ${{ matrix.artifact_name }} > ${{ matrix.artifact_name }}.sha256
           cd -
 
@@ -387,8 +387,8 @@ jobs:
         with:
           name: ${{ matrix.asset_name }}
           path: |
-            src-tauri/target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
-            src-tauri/target/${{ matrix.target }}/release/${{ matrix.artifact_name }}.sha256
+            target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
+            target/${{ matrix.target }}/release/${{ matrix.artifact_name }}.sha256
 
   # ============================================
   # RELEASE

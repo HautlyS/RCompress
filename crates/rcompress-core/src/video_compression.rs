@@ -100,7 +100,10 @@ impl VideoCompressionEngine {
                 Ok((output_path, compressed_size)) => {
                     let processing_time = start.elapsed().as_millis();
                     #[allow(clippy::cast_precision_loss)]
-                    let compression_ratio = ((file.size_bytes - compressed_size) as f64
+                    let compression_ratio = (file
+                        .size_bytes
+                        .saturating_sub(compressed_size)
+                        as f64
                         / file.size_bytes as f64)
                         * 100.0;
 
@@ -159,10 +162,13 @@ impl VideoCompressionEngine {
         let original_size = file.size_bytes;
         operations.push(format!("Original size: {} bytes", original_size));
 
-        let (codec, ext) = match output_format.to_lowercase().as_str() {
-            "webm" => ("libvpx-vp9", "webm"),
-            "mkv" => ("libx264", "mkv"),
-            _ => ("libx264", "mp4"),
+        let is_webm = output_format.eq_ignore_ascii_case("webm");
+        let (codec, audio_codec, ext) = match output_format.to_lowercase().as_str() {
+            // WebM only allows VP8/VP9/AV1 video and Vorbis/Opus audio;
+            // libx264/AAC (and the x264 -preset flag) are invalid there.
+            "webm" => ("libvpx-vp9", "libopus", "webm"),
+            "mkv" => ("libx264", "aac", "mkv"),
+            _ => ("libx264", "aac", "mp4"),
         };
         operations.push(format!("Codec: {}, Extension: {}", codec, ext));
 
@@ -175,17 +181,23 @@ impl VideoCompressionEngine {
             quality, bitrate, preset
         ));
 
-        let output = Command::new("ffmpeg")
+        let mut command = Command::new("ffmpeg");
+        command
             .arg("-i")
             .arg(input_path)
             .arg("-c:v")
             .arg(codec)
             .arg("-b:v")
-            .arg(format!("{bitrate}k"))
-            .arg("-preset")
-            .arg(preset)
+            .arg(format!("{bitrate}k"));
+        if is_webm {
+            // libvpx-vp9 has no -preset; deadline/cpu-used are its knobs.
+            command.arg("-deadline").arg("good").arg("-cpu-used").arg("2");
+        } else {
+            command.arg("-preset").arg(preset);
+        }
+        let output = command
             .arg("-c:a")
-            .arg("aac")
+            .arg(audio_codec)
             .arg("-b:a")
             .arg("128k")
             .arg("-y")
@@ -193,9 +205,15 @@ impl VideoCompressionEngine {
             .output()?;
 
         if !output.status.success() {
+            // output_path was uniquely reserved by us, so removing the
+            // partial file cannot delete a user's file.
+            let _ = std::fs::remove_file(&output_path);
             let stderr = String::from_utf8_lossy(&output.stderr);
             operations.push(format!("FFmpeg stderr: {}", stderr));
             return Err(anyhow!("FFmpeg error: {stderr}"));
+        }
+        if !Path::new(&output_path).exists() {
+            return Err(anyhow!("FFmpeg reported success but output is missing"));
         }
 
         let compressed_size = std::fs::metadata(&output_path)?.len();
@@ -285,10 +303,30 @@ impl VideoCompressionEngine {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
 
-        parent
-            .join(format!("{stem}-compressed.{ext}"))
-            .to_string_lossy()
-            .to_string()
+        // Reserve a unique name atomically so ffmpeg -y can never
+        // overwrite an existing user file.
+        let mut attempt = 0_u32;
+        loop {
+            let candidate = if attempt == 0 {
+                parent.join(format!("{stem}-compressed.{ext}"))
+            } else {
+                parent.join(format!("{stem}-compressed-{attempt}.{ext}"))
+            };
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    drop(file);
+                    return candidate.to_string_lossy().to_string();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    attempt += 1;
+                }
+                Err(_) => return candidate.to_string_lossy().to_string(),
+            }
+        }
     }
 }
 
